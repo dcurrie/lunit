@@ -45,6 +45,7 @@ local pcall           = pcall
 local xpcall          = xpcall
 local require         = require
 local loadfile        = loadfile
+local print           = print
 
 local string_sub      = string.sub
 local string_gsub     = string.gsub
@@ -53,6 +54,8 @@ local string_lower    = string.lower
 local string_find     = string.find
 
 local table_concat    = table.concat
+
+local math_floor      = math.floor
 
 local debug_getinfo   = debug.getinfo
 local package         = require "package"
@@ -98,6 +101,7 @@ local typenames = { "nil", "boolean", "number", "string", "table", "function", "
 
 local traceback_hide      -- Traceback function which hides lunit internals
 local mypcall             -- Protected call to a function with own traceback
+local place               -- Source line that called an assert function
 do
   local _tb_hide = setmetatable( {}, {__mode="k"} )
 
@@ -105,15 +109,67 @@ do
     _tb_hide[func] = true
   end
 
-  local function my_traceback(errobj)
+  -- Returns "file:line" of the innermost function that does not belong to
+  -- lunit. Returns nil if there is none, for example because the test ended
+  -- with a tail call: "return assert_equal(1, 2)".
+  function place()
+    local level = 1
+    while true do
+      local info = debug_getinfo(level, "Slf")
+      if not info or info.func == mypcall then
+        return nil
+      end
+      if info.currentline > 0 and not _tb_hide[info.func] then
+        return string_format("%s:%d", info.short_src, info.currentline)
+      end
+      level = level + 1
+    end
+  end
+  traceback_hide(place)
+
+  -- Returns the number of levels on the stack, seen from the caller. The
+  -- search is a bisection, because debug.getinfo() walks through all levels
+  -- up to the requested one.
+  local function count_levels()
+    local known, beyond = 1, 2
+    while debug_getinfo(beyond, "l") do
+      known, beyond = beyond, beyond * 2
+    end
+    while beyond - known > 1 do
+      local middle = known + math_floor((beyond - known) / 2)
+      if debug_getinfo(middle, "l") then
+        known = middle
+      else
+        beyond = middle
+      end
+    end
+    return known - 1
+  end
+
+  -- Like the traceback of Lua, a long one contains only its two ends. An
+  -- endless recursion has up to a million levels.
+  local FIRST_LEVELS, LAST_LEVELS = 12, 11
+
+  local function my_traceback(errobj, func)
     if is_table(errobj) and ((errobj.type == __failure__) or (errobj.type == __skip__)) then
-      local info = debug_getinfo(5, "Sl")   -- FIXME: Hardcoded integers are bad...
-      errobj.where = string_format( "%s:%d", info.short_src, info.currentline)
+      if not errobj.where then
+        errobj.where = place()
+      end
+      if not errobj.where then
+        local info = debug_getinfo(func, "S")
+        errobj.where = string_format("%s:%d", info.short_src, info.linedefined)
+      end
     else
       errobj = { msg = tostring(errobj) }
       errobj.tb = {}
+      local count = count_levels()
       local i = 2
-      while true do
+      while i <= count do
+        if i == FIRST_LEVELS + 1 and count - i >= LAST_LEVELS then
+          local skipped = count - LAST_LEVELS - FIRST_LEVELS
+          errobj.tb[#errobj.tb+1] = string_format("...\t(skipping %d levels)", skipped)
+          i = i + skipped
+        end
         local info = debug_getinfo(i, "Snlf")
         if not is_table(info) then
           break
@@ -142,11 +198,20 @@ do
     end
     return errobj
   end
+  traceback_hide(my_traceback)
 
   function mypcall(func)
     orig_assert( is_function(func) )
-    local ok, errobj = xpcall(func, my_traceback)
+    local function handler(errobj)
+      local result = my_traceback(errobj, func)
+      return result             -- no tail call, it would change the levels
+    end
+    traceback_hide(handler)
+    local ok, errobj = xpcall(func, handler)
     if not ok then
+      if not is_table(errobj) then      -- the handler itself failed
+        errobj = { msg = tostring(errobj), tb = {} }
+      end
       return errobj
     end
   end
@@ -176,6 +241,7 @@ local function failure(name, usermsg, defaultmsg, ...)
   if usermsg then usermsg = tostring(usermsg) end
   local errobj = {
     type    = __failure__,
+    where   = place(),
     name    = name,
     msg     = string_format(defaultmsg,...),
     usermsg = usermsg
@@ -188,6 +254,7 @@ local function _skip(name, usermsg, defaultmsg, ...)
   if usermsg then usermsg = tostring(usermsg) end
   local errobj = {
     type    = __skip__,
+    where   = place(),
     name    = name,
     msg     = string_format(defaultmsg,...),
     usermsg = usermsg
@@ -197,6 +264,16 @@ end
 traceback_hide( _skip )
 
 
+-- An error value as text. A failed assertion is a table, its text is inside.
+local function format_error(err)
+  if is_table(err) and (err.type == __failure__ or err.type == __skip__) then
+    local text = err.usermsg and err.msg..": "..err.usermsg or err.msg
+    return err.where and err.where..": "..text or text
+  end
+  return tostring(err)
+end
+
+
 local function format_arg(arg)
   local argtype = type(arg)
   if argtype == "string" then
@@ -204,7 +281,7 @@ local function format_arg(arg)
   elseif argtype == "number" or argtype == "boolean" or argtype == "nil" then
     return tostring(arg)
   else
-    return "["..tostring(arg).."]"
+    return "["..format_error(arg).."]"
   end
 end
 
@@ -407,7 +484,7 @@ function assert_pass(msg, func)
   end
   local ok, errmsg = pcall(func)
   if not ok then
-    failure( "assert_pass", msg, "no error expected but error was: '%s'", errmsg )
+    failure( "assert_pass", msg, "no error expected but error was: '%s'", format_error(errmsg) )
   end
 end
 traceback_hide( assert_pass )
@@ -542,8 +619,10 @@ do
     end
   end
 
+  -- A second testcase with the same name adds its tests to the first one, like
+  -- module() of Lua 5.1 does. Otherwise the tests of the first one were lost.
   function lunit.module(name,seeall)
-    local m = {}
+    local m = _testcases[name] or {}
     if seeall == "seeall" then
       setmetatable(m, { __index = _G })
     end
@@ -720,7 +799,7 @@ function main(argv)
       testpatterns[#testpatterns+1] = arg
     elseif arg == "--help" or arg == "-h" then
         print[[
-lunit 0.8
+lunit 0.8.3
 Copyright (c) 2004-2010 Michael Roth <mroth@nessie.de>
 Copyright (c) 2011-2015 Doug Currie
 This program comes WITHOUT WARRANTY OF ANY KIND.
@@ -729,14 +808,15 @@ Usage: lua test [OPTIONS] [--] scripts
 
 Options:
 
-  -r, --runner RUNNER         Testrunner to use, defaults to 'lunit-console'.
+  -r, --runner RUNNER         Testrunner to use, defaults to 'lunit.console'.
   -t, --test PATTERN          Which tests to run, may contain * or ? wildcards.
       --loadonly              Only load the tests.
   -h, --help                  Print this help screen.
 
 Please report bugs to <mroth@nessie.de>.
 ]]
-        return
+        clearstats()
+        return stats
     elseif arg == "--" then
       while i < #argv do
         i = i + 1; arg = argv[i]

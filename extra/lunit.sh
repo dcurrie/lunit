@@ -45,7 +45,7 @@ while true ; do
   case "$1" in
     -h|--help)
       cat <<EOT
-lunit 0.8
+lunit 0.8.3
 Copyright (c) 2004-2010 Michael Roth <mroth@nessie.de>
 Copyright (c) 2011-2015 Doug Currie
 This program comes WITHOUT WARRANTY OF ANY KIND.
@@ -57,7 +57,7 @@ Options:
   -i, --interpreter LUA       Complete path of the lua binary to use.
   -p, --path PATH             Sets the LUA_PATH environment for the tests.
       --cpath CPATH           Sets the LUA_CPATH environment for the tests.
-  -r, --runner RUNNER         Testrunner to use, defaults to 'lunit-console'.
+  -r, --runner RUNNER         Testrunner to use, defaults to 'lunit.console'.
   -t, --test PATTERN          Which tests to run, may contain * or ? wildcards.
       --loadonly              Only load the tests.
       --dontforce             Do not force to load $scriptname*.lua.
@@ -69,7 +69,7 @@ EOT
       exit ;;
 
     --version)
-      echo "lunit 0.8 Copyright 2004-2009 Michael Roth <mroth@nessie.de>"
+      echo "lunit 0.8.3 Copyright 2004-2009 Michael Roth <mroth@nessie.de>"
       exit ;;
 
     -i|--interpreter)

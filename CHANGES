@@ -1,5 +1,20 @@
 
 
+Release 0.8.3:
+        Bug fixes from Kritzel Kratzel (OneLuaPro):
+        - Testcases with the same name are merged, as with Lua 5.1. Since
+          Lua 5.2 the tests of the first one were lost without a message.
+        - The traceback of an error is limited to its first and last levels.
+          After an endless recursion lunit seemed to hang.
+        - The option --help shows the help instead of a Lua error, and
+          lunit.main() returns the (empty) statistics after it.
+        - A failed assertion names the right line after a tail call and
+          inside a coroutine. After "return assert_equal(1, 2)" it is the
+          line where the test function begins.
+        - assert_pass() and assert_error_match() show the message of an
+          assertion that failed inside the function.
+        - Add test/regression.lua
+
 Release 0.8.2:
         Tested compatibility with Lua 5.5, and adjusted rockspec
 
